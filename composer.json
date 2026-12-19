@@ -10,12 +10,12 @@
         }
     ],
     "require": {
-        "php": ">=8.2",
+        "php": ">=8.4.1",
         "ext-mbstring": "*",
         "ext-pdo_sqlite": "*",
         "ext-simplexml": "*",
         "ext-zlib": "*",
-        "symfony/http-foundation": "^5.4"
+        "symfony/http-foundation": "^8.2"
     },
     "autoload": {
         "psr-4": {
@@ -33,7 +33,7 @@
     },
     "config": {
         "platform": {
-            "php": "8.2"
+            "php": "8.4.1"
         }
     },
     "scripts": {
