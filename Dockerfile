@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # ---- Composer dependencies -------------------------------------------------
-FROM composer:2.10.3 AS vendor
+FROM composer:2.11.4 AS vendor
 WORKDIR /app
 
 COPY composer.json composer.lock ./
@@ -11,7 +11,7 @@ COPY src ./src
 RUN composer dump-autoload --no-dev --optimize --no-interaction
 
 # ---- Runtime: nginx + php-fpm, non-root -----------------------------------
-FROM php:8.5.12-fpm-alpine3.24
+FROM php:8.5.14-fpm-alpine3.24
 
 # ffmpeg is for live playback; build with --build-arg WITH_FFMPEG=0 to leave it out.
 ARG WITH_FFMPEG=1
