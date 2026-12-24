@@ -174,8 +174,8 @@ class GuideStore
 
             $insert = $this->db->prepare(
                 'INSERT OR REPLACE INTO atsc3_channels
-                    (device, virtual, name, video_codec, audio_codec, drm, broadband, hd, source, stream_url, app_url, updated_at)
-                 VALUES (:device, :virtual, :name, :video, :audio, :drm, :broadband, :hd, :source, :stream, :app, :now)'
+                    (device, virtual, name, video_codec, audio_codec, drm, broadband, hd, source, stream_url, app_url, dash_url, updated_at)
+                 VALUES (:device, :virtual, :name, :video, :audio, :drm, :broadband, :hd, :source, :stream, :app, :dash, :now)'
             );
 
             foreach ($channels as $channel) {
@@ -193,6 +193,7 @@ class GuideStore
                     'source'    => $source,
                     'stream'    => $channel['streamUrl'] ?? null,
                     'app'       => $channel['appUrl'] ?? $applications[$virtual] ?? null,
+                    'dash'      => $channel['dashUrl'] ?? null,
                     'now'       => $now,
                 ]);
             }
@@ -269,7 +270,12 @@ class GuideStore
             // rather than from the air, so it is the only way those stations can be
             // watched. Null unless something has found the address and stored it.
             'appUrl' => $row['app_url'] ?? null,
-            'events' => [],
+            // Where the device serves the station as DASH segments, which firmware
+            // 20261223 added. An encrypted station's picture and sound are useless from
+            // here, but its caption track is carried in the clear, so this is what makes
+            // the words readable when nothing else about the station is.
+            'dashUrl' => $row['dash_url'] ?? null,
+            'events'  => [],
         ], $statement === false ? [] : $statement->fetchAll());
     }
 
@@ -316,6 +322,157 @@ class GuideStore
         });
 
         return $saved;
+    }
+
+    /**
+     * Store captions read off an ATSC 3.0 station.
+     *
+     * Encrypted stations are the reason this table exists. Their video and audio cannot be
+     * played here, but their caption track is carried in the clear, so what was said is
+     * recoverable even though the picture is not.
+     *
+     * A cue is keyed by its own content rather than by when it was stored, so reading the
+     * same stretch of air twice stores it once.
+     *
+     * @param list<array{text: string, begin: ?float, end: ?float, at: int, region: ?string}> $cues
+     * @return int cues stored that were not already there
+     */
+    public function saveAtsc3Captions(string $device, string $virtual, array $cues): int
+    {
+        $now   = time();
+        $saved = 0;
+
+        $this->transaction(function () use ($device, $virtual, $cues, $now, &$saved): void {
+            $existing = $this->db->prepare(
+                'SELECT 1 FROM atsc3_captions WHERE device = ? AND virtual = ? AND cue_key = ?'
+            );
+            $insert = $this->db->prepare(
+                'INSERT INTO atsc3_captions (device, virtual, cue_key, at, begin_ms, end_ms, text, updated_at)
+                 VALUES (:device, :virtual, :key, :at, :begin, :end, :text, :now)
+                 ON CONFLICT (device, virtual, cue_key) DO UPDATE SET
+                    end_ms = MAX(COALESCE(end_ms, 0), COALESCE(excluded.end_ms, 0)),
+                    updated_at = excluded.updated_at'
+            );
+
+            foreach ($cues as $cue) {
+                $text = trim((string) $cue['text']);
+
+                if ($text === '') {
+                    continue;
+                }
+
+                $begin = $cue['begin'] === null ? null : (int) round($cue['begin'] * 1000);
+                $end   = $cue['end'] === null ? null : (int) round($cue['end'] * 1000);
+                $at    = (int) $cue['at'];
+                $key   = self::captionKey($begin, $at, $text);
+
+                $existing->execute([$device, $virtual, $key]);
+                $isNew = $existing->fetchColumn() === false;
+
+                $insert->execute([
+                    'device'  => $device,
+                    'virtual' => $virtual,
+                    'key'     => $key,
+                    'at'      => $at,
+                    'begin'   => $begin,
+                    'end'     => $end,
+                    'text'    => $text,
+                    'now'     => $now,
+                ]);
+
+                $saved += $isNew ? 1 : 0;
+            }
+        });
+
+        return $saved;
+    }
+
+    /**
+     * What a cue is, as far as storing it twice is concerned.
+     *
+     * The station's media clock is the better half of the key: it is linear and survives a
+     * reread, where the moment a cue reached us does not. A cue with no time of its own
+     * falls back to when it arrived, which at least keeps one reading from duplicating
+     * itself.
+     */
+    private static function captionKey(?int $beginMs, int $at, string $text): string
+    {
+        return substr(sha1(($beginMs ?? "at:$at") . '|' . $text), 0, 20);
+    }
+
+    /**
+     * Captions stored for a station, oldest first, within a window.
+     *
+     * @return list<array{at: int, begin: ?float, end: ?float, text: string}>
+     */
+    public function getAtsc3Captions(string $device, string $virtual, int $since = 0, int $limit = 500): array
+    {
+        // The two lines of one caption share a start to the millisecond, so time alone
+        // leaves them tied and a tie comes back in whatever order the table pleases --
+        // which read as the second line first. rowid breaks it by the order they were
+        // stored, which is the order they were spoken. An update keeps a row's rowid, so
+        // re-reading the same air does not shuffle it.
+        $statement = $this->db->prepare(
+            'SELECT at, begin_ms, end_ms, text FROM atsc3_captions
+             WHERE device = ? AND virtual = ? AND at >= CAST(? AS INTEGER)
+             ORDER BY at DESC, begin_ms DESC, rowid DESC LIMIT CAST(? AS INTEGER)'
+        );
+        $statement->execute([$device, $virtual, $since, max(1, min(5000, $limit))]);
+
+        // Taken newest first so a limit keeps the most recent, then turned back around so
+        // a transcript reads downwards.
+        return array_reverse(array_map(static fn (array $row): array => [
+            'at' => (int) $row['at'],
+            // Milliseconds on the way in, seconds on the way out, and a float either way:
+            // a whole number of seconds divides to an int otherwise.
+            'begin' => $row['begin_ms'] === null ? null : (float) $row['begin_ms'] / 1000,
+            'end'   => $row['end_ms'] === null ? null : (float) $row['end_ms'] / 1000,
+            'text'  => (string) $row['text'],
+        ], $statement->fetchAll()));
+    }
+
+    /**
+     * How much has been captured per station, for a page that has to say whether there is
+     * anything to read.
+     *
+     * @return array<string, array{cues: int, first: int, last: int}> keyed by virtual channel
+     */
+    public function getAtsc3CaptionSummary(?string $device = null): array
+    {
+        $sql = 'SELECT virtual, COUNT(*) AS cues, MIN(at) AS first, MAX(at) AS last FROM atsc3_captions';
+
+        if ($device !== null) {
+            $sql .= ' WHERE device = ?';
+        }
+
+        $statement = $this->db->prepare($sql . ' GROUP BY virtual');
+        $statement->execute($device === null ? [] : [$device]);
+
+        $summary = [];
+
+        foreach ($statement->fetchAll() as $row) {
+            $summary[(string) $row['virtual']] = [
+                'cues'  => (int) $row['cues'],
+                'first' => (int) $row['first'],
+                'last'  => (int) $row['last'],
+            ];
+        }
+
+        return $summary;
+    }
+
+    /**
+     * Drop captions older than a point in time.
+     *
+     * Spoken text accumulates far faster than programme listings do, so this is the one
+     * table that would grow without bound if nothing swept it.
+     */
+    public function pruneAtsc3Captions(int $before): int
+    {
+        $statement = $this->db->prepare('DELETE FROM atsc3_captions WHERE at < CAST(? AS INTEGER)');
+        $statement->execute([$before]);
+
+        return $statement->rowCount();
     }
 
     /**
@@ -829,6 +986,18 @@ class GuideStore
                 PRIMARY KEY (device, virtual, start)
             );
             CREATE INDEX IF NOT EXISTS atsc3_events_by_time ON atsc3_events (start);
+            CREATE TABLE IF NOT EXISTS atsc3_captions (
+                device TEXT NOT NULL,
+                virtual TEXT NOT NULL,
+                cue_key TEXT NOT NULL,
+                at INTEGER NOT NULL,
+                begin_ms INTEGER,
+                end_ms INTEGER,
+                text TEXT NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (device, virtual, cue_key)
+            );
+            CREATE INDEX IF NOT EXISTS atsc3_captions_by_time ON atsc3_captions (at);
             CREATE TABLE IF NOT EXISTS devices (
                 host TEXT PRIMARY KEY,
                 added_at INTEGER NOT NULL
@@ -853,11 +1022,14 @@ class GuideStore
             'original_air_date' => 'INTEGER',
             'is_repeat'         => 'INTEGER NOT NULL DEFAULT 0',
         ]);
+        // Where the device serves the station as DASH segments. Only firmware 20261223 and
+        // later offers one, and only for ATSC 3.0, which is why it can be absent.
         $this->addMissingColumns('atsc3_channels', [
             'source'     => "TEXT NOT NULL DEFAULT 'lineup'",
             'broadband'  => 'INTEGER NOT NULL DEFAULT 0',
             'stream_url' => 'TEXT',
             'app_url'    => 'TEXT',
+            'dash_url'   => 'TEXT',
         ]);
     }
 

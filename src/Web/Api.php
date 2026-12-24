@@ -262,6 +262,13 @@ class Api
             return $this->startGuideJob($match[1], self::jsonBody($request)['device'] ?? null);
         }
 
+        // 104.1 and the like: an ATSC 3.0 virtual channel, which is always major.minor.
+        if (preg_match('#^/api/captions/(\d{1,4}\.\d{1,4})$#', $path, $match)) {
+            self::requireMethod($method, 'GET');
+
+            return $this->describeCaptions($match[1], $request);
+        }
+
         if ($path === '/api/recordings' || str_starts_with($path, '/api/recordings/')) {
             return $this->routeRecordings($method, $path, $request);
         }
@@ -596,6 +603,58 @@ class Api
             'channels' => self::withPictures($store->getGuide($from, $to, $device)),
             'running'  => $this->guideJobs !== null && $this->guideJobs->isRunning($device),
             'runs'     => $store->getRecentRuns(5, $device),
+            // Which ATSC 3.0 stations have a transcript worth opening. Counted here rather
+            // than guessed in the page, which would otherwise ask for four transcripts to
+            // find out that three are empty.
+            'captions' => $store->getAtsc3CaptionSummary($device === '' ? null : $device),
+        ];
+    }
+
+    /**
+     * What an ATSC 3.0 station has been saying.
+     *
+     * The stations this serves are the ones that cannot be watched here at all: their video
+     * and audio are encrypted to a licence held inside certified television hardware, while
+     * their caption track is broadcast in the clear. This is the only window into them.
+     *
+     * @return array<string, mixed>
+     */
+    private function describeCaptions(string $virtual, Request $request): array
+    {
+        $store  = $this->guideStore();
+        $device = self::validateHost((string) $request->query->get('device', ''));
+
+        if ($device === '') {
+            throw new ApiException('A device is required', 400);
+        }
+
+        $hours = max(1, min(48, (int) $request->query->get('hours', '3')));
+        $since = time() - $hours * 3600;
+
+        $station = null;
+
+        foreach ($store->getAtsc3Lineup($device) as $channel) {
+            if ((string) $channel['virtual'] === $virtual) {
+                $station = $channel;
+
+                break;
+            }
+        }
+
+        if ($station === null) {
+            throw new ApiException('No such ATSC 3.0 station', 404);
+        }
+
+        return [
+            'device'  => $device,
+            'virtual' => $virtual,
+            'name'    => $station['name'],
+            'drm'     => $station['drm'],
+            // Without this the station has no DASH address and so cannot be read at all,
+            // which is what firmware older than 20261223 looks like from here.
+            'readable' => ($station['dashUrl'] ?? null) !== null,
+            'hours'    => $hours,
+            'captions' => $store->getAtsc3Captions($device, $virtual, $since, 2000),
         ];
     }
 

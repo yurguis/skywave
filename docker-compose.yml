@@ -95,6 +95,28 @@ services:
       - guide-data:/data
       - "${RECORDINGS_DIR:-./data/recordings}:/recordings"
 
+  # Reads the captions of encrypted ATSC 3.0 stations, which is the only part of them this
+  # can reach: their video and audio are locked to a licence held inside certified
+  # television hardware, and their caption track is broadcast unprotected.
+  #
+  # It costs a tuner while it reads, and only the tuners that receive ATSC 3.0 will do, so
+  # it visits one station at a time and gives the tuner straight back. A tuner a recording
+  # has reserved, or one somebody is watching, is left alone. Stop it with
+  # "docker compose stop captions" if you would rather keep the tuners free.
+  captions:
+    build: .
+    image: skywave:local
+    network_mode: host
+    restart: unless-stopped
+    # The image's health check probes the web UI, which this container does not run.
+    healthcheck:
+      disable: true
+    command: ["php", "tools/captions.php", "run", "--interval=${CAPTIONS_INTERVAL:-15}", "--seconds=${CAPTIONS_SECONDS:-60}", "--log=/data/logs/captions.log"]
+    environment:
+      HDHOMERUN_DEVICES: ${HDHOMERUN_DEVICES:-}
+    volumes:
+      - guide-data:/data
+
   simulator:
     profiles: [simulator]
     build: .

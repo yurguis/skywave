@@ -105,6 +105,23 @@ class GuideCollector
     }
 
     /**
+     * Refresh just the ATSC 3.0 stations a device reports.
+     *
+     * One HTTP request and no tuner, which is why it can be done on its own: a caption read
+     * needs each station's DASH address to be current, and waiting hours for the next guide
+     * collect to bring it in would mean reading nothing until then.
+     *
+     * @return int stations reported
+     */
+    public function refreshAtsc3Lineup(Device $device): int
+    {
+        $channels = self::atsc3Channels(self::lineupRows($device));
+        $this->store->saveAtsc3Lineup($device->getHost(), $channels);
+
+        return count($channels);
+    }
+
+    /**
      * Read the guide from every physical channel in the device's lineup, scanning first
      * when there is no lineup yet.
      *
@@ -270,6 +287,11 @@ class GuideCollector
             // The device writes "None" rather than omitting the flag.
             $drm = $row['DRM'] ?? null;
 
+            // Firmware 20261223 serves 3.0 stations as DASH segments and stopped offering
+            // the encrypted ones as a transport stream at all, so an encrypted station now
+            // has this address and no other. Older firmware reports neither.
+            $dash = trim((string) ($row['DashStreamURL'] ?? ''));
+
             $channels[] = [
                 'virtual'    => $virtual,
                 'name'       => (string) ($row['GuideName'] ?? $virtual),
@@ -277,6 +299,7 @@ class GuideCollector
                 'audioCodec' => $audio === '' ? null : $audio,
                 'drm'        => !in_array($drm, [null, 'None', 0, '0', false], true),
                 'hd'         => ($row['HD'] ?? 0) === 1,
+                'dashUrl'    => $dash === '' ? null : $dash,
             ];
         }
 

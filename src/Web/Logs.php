@@ -133,6 +133,11 @@ class Logs
                 'name'  => 'Guide service',
                 'group' => 'Server',
             ],
+            'captions-service' => [
+                'path'  => "$this->dataDirectory/logs/captions.log",
+                'name'  => 'Caption reader',
+                'group' => 'Server',
+            ],
         ];
 
         foreach (self::glob("$this->dataDirectory/locks/guide-*.log") as $path) {

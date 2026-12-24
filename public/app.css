@@ -986,6 +986,34 @@ details > summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
 .guide-empty-play:hover:not(:disabled) { border-color: var(--accent); }
 .guide-empty-play:disabled { opacity: .5; cursor: default; }
 
+/* A transcript is long and arrives while it is open, so it scrolls inside the modal
+   rather than growing it past the window. */
+.transcript-controls { align-items: center; gap: 10px; }
+.transcript-controls label { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+
+.transcript-lines {
+  max-height: min(48vh, 420px);
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.transcript-lines li { display: flex; gap: 10px; align-items: baseline; }
+
+.transcript-at {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+
+/* Captions carry their own line breaks, and where they fall is how the station wrote
+   them. */
+.transcript-text { white-space: pre-wrap; }
+
 /* The channel number and the link to the station's application share a line, so the name
    below can go on truncating on its own. */
 .guide-channel-headline {
@@ -1017,6 +1045,27 @@ details > summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
 }
 
 .channel-app:hover { border-color: var(--accent); }
+
+/* Beside the station's application link, and shaped like it: both are ways into a station
+   whose pictures this cannot show. An encrypted 3.0 row is full of the listings it
+   simulcasts, so there is no empty track to put this in. */
+.channel-transcript {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--surface-2);
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.channel-transcript svg { width: 12px; height: 12px; fill: currentColor; }
+.channel-transcript:hover { border-color: var(--accent); }
 /* One size for all three. The HD pill kept the smaller type and tighter padding it was
    given back when it sat alone against the channel name, which left it visibly shorter
    than the 3.0 and DRM pills once it had neighbours. The compact metrics win here, since
@@ -1713,9 +1762,11 @@ button.record.is-recording,
    sits near the top of a cell whose overflow is hidden, which the channel name needs for
    its ellipsis, so the last few pixels upwards are clipped. */
 .guide-empty-play,
-.channel-app { position: relative; }
+.channel-app,
+.channel-transcript { position: relative; }
 
 .guide-empty-play::after,
+.channel-transcript::after,
 .channel-app::after {
   content: "";
   position: absolute;
