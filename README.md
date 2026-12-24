@@ -165,6 +165,33 @@ A row with no programmes never opens the details panel, so it carries a play but
 the listings would be. The same button appears on 1.0 channels that broadcast no guide
 data, which otherwise could not be watched at all.
 
+#### Captions from encrypted stations
+
+An encrypted station cannot be watched here, but it can be read. Device firmware
+**20261223** and newer serves each ATSC 3.0 station as a stream of DASH segments, and in
+it the video and audio are encrypted while the caption track is not: its AdaptationSet
+declares no content protection at all, and the segments carry plain TTML. So the words are
+readable even though the picture never will be.
+
+```bash
+php tools/captions.php read 192.168.1.50 104.1 --seconds=60   # read once and store
+php tools/captions.php show 192.168.1.50 104.1 --hours=6      # print what is stored
+php tools/captions.php run --interval=15 --seconds=60         # keep reading
+```
+
+In the page, a station with a transcript gets a **Transcript** button in its empty row,
+beside the play button it cannot use. In Docker the `captions` service runs `run`.
+
+Reading costs a tuner for as long as it lasts, and **only some tuners receive ATSC 3.0** —
+on a FLEX 4K, two of the four; the others answer `Tune Failed`. So the reader takes one
+station at a time for a minute and gives the tuner straight back, and it never touches a
+tuner a recording has reserved or somebody is watching. Lines are kept for a fortnight.
+Stop it with `docker compose stop captions` to leave the tuners alone.
+
+This reads what is broadcast in the clear. It decrypts nothing: the video and audio are
+locked under a Widevine group licence that lives inside certified television hardware,
+which is exactly why only such hardware plays them.
+
 ### Station logos
 
 A broadcast names its channels but never pictures them, so logos come from the device
@@ -642,6 +669,8 @@ Settings (environment variables):
 | `RECORDING_CONVERT_TO` | `hls` | What the browser-ready copy is made as: `mp4` for one file that keeps the broadcast's surround sound, or `hls` for a finished playlist at the heights above, which opens with its full length and seek bar and needs no transcoding while you watch (stereo, and a directory rather than a file) |
 | `RECORDING_PAD_START` / `RECORDING_PAD_END` | `60` / `180` | Seconds recorded before and after a program |
 | `RECORDER_TICK` | `10` | Seconds between recorder checks for due recordings |
+| `CAPTIONS_INTERVAL` | `15` | Minutes between sweeps of the ATSC 3.0 stations (captions service) |
+| `CAPTIONS_SECONDS` | `60` | Seconds spent reading each station in a sweep. See [Captions from encrypted stations](#captions-from-encrypted-stations) |
 | `RADIO_RTL_TCP` / `RADIO_DEVICE` | | Where the HD Radio dongle is; the radio is off until one is set. See [HD Radio](#hd-radio) |
 | `TLS_DIR` | `./certs` | Folder holding the certificate and key, mounted read-only at `/certs` |
 | `TLS_PORT` | `8443` | Port HTTPS listens on, when a certificate is present |
@@ -766,8 +795,10 @@ anyone on the path.
   four programs at once, recordings included. Skywave picks a free tuner and says so
   plainly when there is none.
 - **ATSC 3.0 is listed, mostly not watchable.** Encrypted stations cannot be played at
-  all. The ones a broadcaster delivers over the internet play without sound, unless you
-  build a decoder yourself. None can be recorded. See [ATSC 3.0](#atsc-30) and
+  all — their captions can be read, which is the whole of what is reachable. The ones a
+  broadcaster delivers over the internet play without sound, unless you build a decoder
+  yourself. None can be recorded. See [ATSC 3.0](#atsc-30),
+  [Captions from encrypted stations](#captions-from-encrypted-stations) and
   [AC-4 audio](#ac-4-audio).
 - **One station per dongle.** A dongle hears one frequency and nrsc5 plays one program of
   it, so everyone listening hears the same thing; asking for another station while somebody

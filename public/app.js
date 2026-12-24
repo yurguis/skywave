@@ -157,6 +157,8 @@ const mhz = (hertz) => `${(hertz / 1e6).toFixed(hertz % 1e6 === 0 ? 0 : 3)} MHz`
 const timeFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 const dayFormat = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
 const dateTimeFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+// Captions land a few seconds apart, so a transcript needs the seconds to read in order.
+const captionTimeFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit', second: '2-digit' });
 
 /** 75 -> "1:15", 3725 -> "1:02:05" */
 function formatClock(seconds) {
@@ -2332,6 +2334,94 @@ function createGuideView(device, player) {
     onclick: (event) => { if (event.target === details) details.close(); },
   });
 
+  // Its own modal rather than a panel in the details one: the stations this is for have no
+  // listings to open details of, so it is reached from the empty row itself.
+  const transcript = h('dialog', {
+    class: 'guide-details card transcript',
+    onclose: () => { clearTimeout(transcriptTimer); openTranscript = null; },
+    onclick: (event) => { if (event.target === transcript) transcript.close(); },
+  });
+
+  let openTranscript = null;
+  let transcriptTimer = null;
+
+  /**
+   * Show what a station has been saying.
+   *
+   * Only encrypted ATSC 3.0 stations need this. Their picture and sound are locked to a
+   * licence held inside certified television hardware, so there is nothing to watch here;
+   * their caption track is broadcast unprotected, so there is something to read.
+   */
+  async function showTranscript(channel, hours = 3) {
+    openTranscript = { channel, hours };
+    renderTranscript({ loading: true });
+
+    try {
+      const query = new URLSearchParams({ device: host, hours: String(hours) });
+      const body = await api(`/api/captions/${encodeURIComponent(channel.virtual)}?${query}`);
+
+      // A slow reply for a station the viewer has already moved on from.
+      if (openTranscript?.channel.virtual !== channel.virtual) return;
+
+      renderTranscript({ body });
+    } catch (error) {
+      renderTranscript({ error: error.message });
+    }
+  }
+
+  function renderTranscript({ body = null, loading = false, error = null }) {
+    if (!openTranscript) return;
+
+    const { channel, hours } = openTranscript;
+    const lines = body?.captions ?? [];
+
+    transcript.replaceChildren(...[
+      h('div', { class: 'guide-details-head' },
+        channelLogo(channel.logoFor ?? channel.virtual, channel.logo),
+        h('h3', {}, `${channel.virtual} ${channel.name}`),
+        h('span', { class: 'badge tag-drm' }, 'DRM'),
+        h('button', { type: 'button', class: 'secondary', 'aria-label': 'Close transcript', onclick: () => transcript.close() }, '×'),
+      ),
+      h('p', { class: 'muted' },
+        'This station is encrypted and cannot be played here. Its captions are broadcast unprotected, so this is what was said.'),
+      h('div', { class: 'controls transcript-controls' },
+        h('label', {},
+          'Last ',
+          h('select', {
+            onchange: (event) => showTranscript(channel, Number(event.currentTarget.value)),
+          }, ...[1, 3, 12, 24].map((option) => h('option', {
+            value: String(option),
+            selected: option === hours,
+          }, option === 1 ? 'hour' : `${option} hours`))),
+        ),
+        h('button', { type: 'button', class: 'secondary', onclick: () => showTranscript(channel, hours) }, 'Refresh'),
+      ),
+      error && h('p', { class: 'guide-notice' }, error),
+      loading && lines.length === 0 && h('p', { class: 'muted' }, 'Reading…'),
+      !loading && !error && body && !body.readable && h('p', { class: 'muted' },
+        'This tuner does not offer a DASH stream for the station, so its captions cannot be read. Firmware 20261223 or newer is needed.'),
+      !loading && !error && body?.readable && lines.length === 0 && h('p', { class: 'muted' },
+        'Nothing captured in this window yet. The reader visits each station in turn, so a gap is normal.'),
+      lines.length > 0 && h('ol', { class: 'transcript-lines' }, ...lines.map((line) => h('li', {},
+        h('span', { class: 'muted transcript-at' }, captionTimeFormat.format(line.at * 1000)),
+        h('span', { class: 'transcript-text' }, line.text),
+      ))),
+    ].filter(Boolean));
+
+    if (!transcript.open) {
+      document.body.append(transcript);
+      transcript.showModal();
+    }
+
+    // Newest at the bottom, which is where a transcript is read from.
+    const list = transcript.querySelector('.transcript-lines');
+    if (list) list.scrollTop = list.scrollHeight;
+
+    // The sweep fills this in the background, so an open transcript keeps catching up.
+    clearTimeout(transcriptTimer);
+    transcriptTimer = setTimeout(() => showTranscript(channel, hours), 60000);
+  }
+
   const root = h('div', { class: 'view guide', hidden: true },
     h('div', { class: 'guide-toolbar' },
       h('div', { class: 'guide-nav' },
@@ -2465,7 +2555,8 @@ function createGuideView(device, player) {
           h('span', { class: 'guide-channel-name' },
             h('span', { class: 'guide-channel-headline' },
               h('b', { class: 'guide-channel-number' }, channel.virtual),
-              appLink(channel)),
+              appLink(channel),
+              transcriptLink(channel)),
             h('span', { class: 'guide-channel-call' }, channel.name)),
           h('span', { class: 'guide-channel-badges' },
             channel.hd && h('span', { class: 'badge hd' }, 'HD'),
@@ -2746,6 +2837,30 @@ function createGuideView(device, player) {
     }, '⧉');
   }
 
+  /**
+   * A way into the transcript, beside the channel number.
+   *
+   * It sits here rather than only in the empty row because the stations that most need it
+   * have listings: an encrypted 3.0 station shows the programmes of the 1.0 channel it
+   * simulcasts, so its row is full and never offers the empty row's controls at all.
+   */
+  function transcriptLink(channel) {
+    const captured = channel.atsc3 ? data?.captions?.[channel.virtual] ?? null : null;
+
+    if (!captured) return null;
+
+    const label = `Read what ${channel.virtual} ${channel.name} has been saying`
+      + ` (${captured.cues} line${captured.cues === 1 ? '' : 's'})`;
+
+    return h('button', {
+      type: 'button',
+      class: 'channel-transcript',
+      title: label,
+      'aria-label': label,
+      onclick: () => showTranscript(channel),
+    }, icon('captions'));
+  }
+
   // Use a tuner already on the channel, or else an idle one.
   /**
    * What an empty row offers: a way to watch it where there is one, and a reason where
@@ -2779,7 +2894,7 @@ function createGuideView(device, player) {
       h('span', {}, atsc3
         ? (playable ? 'ATSC 3.0 · no programme data' : 'ATSC 3.0 — cannot be tuned here')
         : 'No guide data'),
-    ];
+    ].filter(Boolean);
   }
 
   function watchAtsc3(channel, button) {

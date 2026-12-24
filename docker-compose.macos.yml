@@ -25,5 +25,8 @@ services:
   recorder:
     network_mode: service:web
 
+  captions:
+    network_mode: service:web
+
   simulator:
     network_mode: service:web
