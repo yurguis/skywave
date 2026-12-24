@@ -63,6 +63,40 @@ class CaptionReaderTest extends TestCase
         $this->assertCount(1, $result['cues']);
     }
 
+    public function testAnInitFileIsNotASegmentRead(): void
+    {
+        // Each track's init file is sent again before every one of its segments. Counting
+        // the caption one would make a read of nothing but init files -- which is what a
+        // station gives for a while after it is tuned -- report work it did not do.
+        $result = self::readStream([
+            'caption-0-init.m4s' => self::initFile(),
+            'caption-0-1.m4s'    => self::segment('<p begin="00:00:01.000" end="00:00:02.000">Hello.</p>'),
+        ]);
+
+        $this->assertSame(1, $result['segments']);
+        $this->assertSame(0, $result['skipped']);
+        $this->assertCount(1, $result['cues']);
+    }
+
+    public function testAReadAsksTheDeviceForTheLength(): void
+    {
+        // The device ends the stream itself when it is told how much to send, which is the
+        // documented way to take a fixed stretch and leaves the tuner usable straight after.
+        $this->assertSame(
+            'http://10.0.0.8:5004/tuner0/v104.1?format=dashstream&duration=60',
+            CaptionReader::withDuration('http://10.0.0.8:5004/tuner0/v104.1?format=dashstream', 60)
+        );
+    }
+
+    public function testTheLengthReplacesOneTheAddressAlreadyCarries(): void
+    {
+        // The address a device reports for a station can be passed straight in.
+        $this->assertSame(
+            'http://10.0.0.8:5004/auto/v104.1?format=dashstream&duration=30',
+            CaptionReader::withDuration('http://10.0.0.8:5004/auto/v104.1?format=dashstream&duration=600', 30)
+        );
+    }
+
     public function testEachLineGetsATimeOfDay(): void
     {
         $before = time();
@@ -170,6 +204,14 @@ class CaptionReaderTest extends TestCase
         return self::box('styp', 'msdhmsix')
             . self::box('moof', str_repeat("\0", 24))
             . self::box('mdat', $xml);
+    }
+
+    /**
+     * A track's init file: the boxes that describe it, and no document.
+     */
+    private static function initFile(): string
+    {
+        return self::box('ftyp', 'dash') . self::box('moov', str_repeat("\0", 32));
     }
 
     private static function box(string $type, string $content): string

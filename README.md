@@ -179,14 +179,17 @@ php tools/captions.php show 192.168.1.50 104.1 --hours=6      # print what is st
 php tools/captions.php run --interval=15 --seconds=60         # keep reading
 ```
 
-In the page, a station with a transcript gets a **Transcript** button in its empty row,
-beside the play button it cannot use. In Docker the `captions` service runs `run`.
+In the page, a station with a transcript gets a **Transcript** button beside its channel
+number, whether or not the guide has listings for it. In Docker the `captions` service
+runs `run`.
 
 Reading costs a tuner for as long as it lasts, and **only some tuners receive ATSC 3.0** —
 on a FLEX 4K, two of the four; the others answer `Tune Failed`. So the reader takes one
 station at a time for a minute and gives the tuner straight back, and it never touches a
-tuner a recording has reserved or somebody is watching. Lines are kept for a fortnight.
-Stop it with `docker compose stop captions` to leave the tuners alone.
+tuner a recording has reserved or somebody is watching. The device is asked to send that
+minute and to stop by itself; cut the stream off from this end instead and the tuner stays
+busy afterwards, which is what the station read next is refused for. Lines are kept for a
+fortnight. Stop it with `docker compose stop captions` to leave the tuners alone.
 
 This reads what is broadcast in the clear. It decrypts nothing: the video and audio are
 locked under a Widevine group licence that lives inside certified television hardware,
