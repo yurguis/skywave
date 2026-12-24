@@ -24,6 +24,11 @@ use Skywave\Hdhomerun\Exception\StreamException;
  * Only the caption members and the manifest are taken; every other member is counted and
  * dropped without being held, which is what keeps a megabyte-per-segment video track from
  * costing anything.
+ *
+ * A read asks for a length and lets the device close the stream when it has sent it, which
+ * is what the format is documented to expect. Closing it from this end instead leaves the
+ * tuner busy for several seconds afterwards, and a run of reads cut short that way stops
+ * the streaming port answering at all for a while.
  */
 class CaptionReader
 {
@@ -62,6 +67,14 @@ class CaptionReader
     private const RETRY_PAUSE_SECONDS = 5;
 
     /**
+     * How much longer than the length asked for to keep reading. The device spends a few
+     * seconds tuning and filling before the first segment arrives, so a stream asked for
+     * ten seconds takes about fifteen; this is only a watchdog for a device that never
+     * closes at all.
+     */
+    private const STREAM_GRACE_SECONDS = 15;
+
+    /**
      * Where a station's DASH stream is served.
      *
      * With no tuner named the device picks one, which is what to do unless a particular
@@ -79,6 +92,22 @@ class CaptionReader
     }
 
     /**
+     * The same address, asking the device to send a given length and then stop.
+     *
+     * Any length already in the address is replaced, so a stream address the device itself
+     * reported can be passed straight in.
+     */
+    public static function withDuration(string $url, int $seconds): string
+    {
+        [$address, $query] = array_pad(explode('?', $url, 2), 2, '');
+
+        parse_str($query, $parameters);
+        $parameters['duration'] = max(1, $seconds);
+
+        return $address . '?' . http_build_query($parameters);
+    }
+
+    /**
      * Read one station for a while.
      *
      * @return array{
@@ -93,6 +122,7 @@ class CaptionReader
      */
     public function read(string $url, int $seconds, int $attempts = self::ATTEMPTS): array
     {
+        $url     = self::withDuration($url, $seconds);
         $failure = null;
 
         for ($attempt = 1; $attempt <= max(1, $attempts); $attempt++) {
@@ -123,8 +153,13 @@ class CaptionReader
      */
     private function open(string $url, int $seconds): array
     {
-        $context = stream_context_create(['http' => ['timeout' => 10.0, 'ignore_errors' => true]]);
-        $handle  = @fopen($url, 'rb', false, $context);
+        $context = stream_context_create(['http' => [
+            'timeout'          => 10.0,
+            'ignore_errors'    => true,
+            'protocol_version' => 1.1,
+            'header'           => "Connection: close\r\n",
+        ]]);
+        $handle = @fopen($url, 'rb', false, $context);
 
         if ($handle === false) {
             // The device drops the connection outright while a previous stream is still
@@ -136,7 +171,7 @@ class CaptionReader
             self::assertOpened($handle);
             stream_set_timeout($handle, 5);
 
-            return $this->readStream($handle, $seconds);
+            return $this->readStream($handle, $seconds + self::STREAM_GRACE_SECONDS);
         } finally {
             fclose($handle);
         }
@@ -168,13 +203,20 @@ class CaptionReader
 
         (new TarStreamReader($handle, $deadline))->each(
             static function (string $name) use (&$skipped): bool {
-                $wanted = str_starts_with($name, 'caption-') || $name === 'manifest.mpd';
-
-                if (!$wanted) {
-                    $skipped++;
+                if ($name === 'manifest.mpd') {
+                    return true;
                 }
 
-                return $wanted;
+                if (str_starts_with($name, 'caption-')) {
+                    // Every track's init file is sent again before each of its segments.
+                    // The caption one holds no document, so taking it would only make the
+                    // count of segments read say more than was read.
+                    return !self::isInitFile($name);
+                }
+
+                $skipped++;
+
+                return false;
             },
             static function (string $name, string $bytes) use (&$cues, &$manifest, &$segments, &$captionBytes, $deadline): bool {
                 if ($name === 'manifest.mpd') {
@@ -202,6 +244,11 @@ class CaptionReader
             'skipped'      => $skipped,
             'seconds'      => round(microtime(true) - $started, 1),
         ];
+    }
+
+    private static function isInitFile(string $name): bool
+    {
+        return str_contains($name, '-init.');
     }
 
     /**
